@@ -29,19 +29,21 @@ The Windows client compiles to a **single, portable `.exe` file** (with an embed
 
 ## 🛠️ Step-by-Step Setup Guide
 
-### 1. Server Setup (AWS / Linux VPS)
+### 1. Server Setup (AWS / Linux VPS) — 1 Command
+
+SSH into your server and run **one command**. It installs everything, builds the server, sets up NAT + IP forwarding, and starts Xvpn as a service that auto-starts on boot:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/er-sunny-me/Xvpn/main/install.sh | sudo bash
+```
 
 > [!CAUTION]
-> **CRITICAL FIREWALL REQUIREMENT**: Before deploying, you **MUST** configure your AWS Security Group (or VPS Firewall) to allow inbound **UDP traffic on Port 51820**. If you skip this, the client will time out and fail to connect.
+> **CRITICAL FIREWALL REQUIREMENT**: Open inbound **UDP port 51820** in your AWS Security Group (or VPS firewall). If you skip this, the client will time out and fail to connect.
 
-1. Open `deploy_server.ps1` in a text editor.
-2. Update the `$KEY` variable with the path to your SSH private key (e.g., `C:\keys\mykey.pem`).
-3. Update the `$SERVER` variable with your server's username and IP (e.g., `ubuntu@13.235.x.x`).
-4. Run the script from Windows PowerShell:
-   ```powershell
-   .\deploy_server.ps1
-   ```
-This script will upload the code, compile the server, enable IP forwarding, configure NAT (`iptables`), and install Xvpn as a background `systemd` service that starts automatically on boot.
+- Update later: run the same 1 command again.
+- Logs: `journalctl -u xvpn -f`
+- Restart: `systemctl restart xvpn`
+- Custom port: `curl -fsSL https://raw.githubusercontent.com/er-sunny-me/Xvpn/main/install.sh | sudo XVPN_PORT=51821 bash`
 
 ### 2. Client Setup (Windows)
 
