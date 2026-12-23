@@ -9,6 +9,12 @@
   </p>
 </div>
 
+## ⚠️ Disclaimer
+
+**This project is for educational purposes only.** It was built to learn and understand how a VPN works — how tunnels, NAT, and routing actually work under the hood.
+
+If you use this software for anything illegal or harmful, that is entirely your own responsibility. The author is not responsible for any misuse, damage, or legal consequences arising from the use of this project. Use it only to learn, experiment on your own servers, and understand the technology.
+
 ## 🚀 Overview
 
 **Xvpn** is a high-performance VPN built completely in Rust. It prioritizes speed, simplicity, and ease of use. Forget about complex configurations, dependencies, or installers. 
@@ -80,12 +86,6 @@ Here are the most common issues users face and how to fix them:
 > **Problem: "It says Connected, but my internet doesn't work!"**
 > - **Cause:** The VPN tunnel is established, but your Linux server is not routing traffic to the internet.
 > - **Solution:** SSH into your Linux server and verify IP forwarding is enabled by running `cat /proc/sys/net/ipv4/ip_forward` (it should output `1`). If not, the `install_server.sh` script may have failed. 
-
-## ⚠️ Disclaimer
-
-**This project is for educational purposes only.** It was built to learn and understand how a VPN works — how tunnels, NAT, and routing actually work under the hood.
-
-If you use this software for anything illegal or harmful, that is entirely your own responsibility. The author is not responsible for any misuse, damage, or legal consequences arising from the use of this project. Use it only to learn, experiment on your own servers, and understand the technology.
 
 ## 📝 License
 
