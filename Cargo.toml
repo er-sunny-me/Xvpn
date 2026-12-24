@@ -1,6 +1,7 @@
 [workspace]
 members = [
     "client-cli",
+    "client-core",
     "server",
     "shared",
     "client-gui/src-tauri"

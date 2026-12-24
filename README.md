@@ -1,7 +1,7 @@
 <div align="center">
   <h1>🔒 Xvpn</h1>
-  <p><strong>A blazingly fast, lightweight, and standalone VPN written in Rust.</strong></p>
-  
+  <p><strong>A lightweight, educational VPN prototype written in Rust.</strong></p>
+
   <p>
     <img src="https://img.shields.io/badge/Language-Rust-orange.svg" alt="Rust">
     <img src="https://img.shields.io/badge/Platform-Windows%20%7C%20Linux-blue.svg" alt="Platform">
@@ -9,27 +9,31 @@
   </p>
 </div>
 
-## ⚠️ Disclaimer
+## ⚠️ Disclaimer & Security Warning
 
-**This project is for educational purposes only.** It was built to learn and understand how a VPN works — how tunnels, NAT, and routing actually work under the hood.
+**This project is for educational purposes only.** It was built to learn and understand how VPNs work — how TUN/Wintun virtual adapters, NAT, and routing work under the hood.
 
-If you use this software for anything illegal or harmful, that is entirely your own responsibility. The author is not responsible for any misuse, damage, or legal consequences arising from the use of this project. Use it only to learn, experiment on your own servers, and understand the technology.
+> [!CAUTION]
+> **Xvpn currently does NOT encrypt or authenticate tunnel traffic.** Packets are serialized with `bincode` and sent over plain UDP. Do **not** rely on it for real privacy, untrusted networks, or production use.
+
+If you use this software for anything illegal or harmful, that is entirely your own responsibility. Use it only to learn and experiment on your own servers.
 
 ## 🚀 Overview
 
-**Xvpn** is a high-performance VPN built completely in Rust. It prioritizes speed, simplicity, and ease of use. Forget about complex configurations, dependencies, or installers. 
-
-The Windows client compiles to a **single, portable `.exe` file** (with an embedded Wintun driver), and the Linux server comes with a fully automated 1-click deployment script.
+**Xvpn** is a simple, fast Rust VPN prototype with:
+- A standalone Windows **CLI client** (`Xvpn.exe`) with an embedded Wintun driver.
+- A native Windows **Tauri GUI client** (`client-gui/`).
+- A Linux **UDP ↔ TUN server** (`server/`) with automated 1-command deployment via `install.sh`.
 
 ## 📁 What's in the Repository?
 
-- **`client/`**: The Rust source code for the Windows VPN client.
-- **`server/`**: The Rust source code for the Linux VPN server.
-- **`shared/`**: Shared protocol definitions (Bincode serialized messaging) used by both.
-- **`deploy_server.ps1`**: A PowerShell script to push code to your server and deploy it automatically.
-- **`install_server.sh`**: The bash script that runs on the server to install dependencies and configure the firewall.
-- **`build.bat`**: A simple script to compile the Windows client executable.
-- **`rustvpn.service`**: The systemd service definition for the Linux server.
+- **`shared/`**: Shared wire protocol (`bincode` fixed-int serialization with bounded decoding) and IPv4 packet validation helpers.
+- **`server/`**: Linux VPN server with per-virtual-IP routing table, session expiry, and IPv4 packet validation.
+- **`client-core/`**: Shared Windows client library (Wintun lifecycle, UAC elevation via `ShellExecuteW`, verified DLL extraction, routing/DNS management, clean stoppable tunnel loops).
+- **`client-cli/`**: Standalone Windows CLI client (`Xvpn.exe`) and UDP RTT benchmark tool.
+- **`client-gui/`**: Tauri v1.5 desktop GUI client for Windows.
+- **`install.sh`**: Automated 1-command Linux server setup (builds server, configures IP forwarding, NAT, MSS clamping, and `xvpn` systemd service).
+- **`build.bat`**: Builds the standalone Windows CLI client (`Xvpn.exe`).
 
 ---
 
@@ -37,7 +41,7 @@ The Windows client compiles to a **single, portable `.exe` file** (with an embed
 
 ### 1. Server Setup (AWS / Linux VPS) — 1 Command
 
-SSH into your server and run **one command**. It installs everything, builds the server, sets up NAT + IP forwarding, and starts Xvpn as a service that auto-starts on boot:
+SSH into your server and run **one command**. It installs dependencies, builds the server, sets up NAT + IP forwarding + MSS clamping, and starts Xvpn as a systemd service:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/er-sunny-me/Xvpn/main/install.sh | sudo bash
@@ -53,39 +57,51 @@ curl -fsSL https://raw.githubusercontent.com/er-sunny-me/Xvpn/main/install.sh | 
 
 ### 2. Client Setup (Windows)
 
-We provide a pre-compiled, standalone executable so you **do not** need to install Rust or compile anything.
+#### Option A: Standalone CLI (`Xvpn.exe`)
+1. Download **`Xvpn.exe`** from [Releases](../../releases/latest) (or run `build.bat` to build locally).
+2. Double-click **`Xvpn.exe`**.
+3. Allow Administrator privileges when Windows shows the UAC prompt (required to create the virtual network adapter and update routes).
+4. **First Run:** Enter your server IP or domain when prompted. It is saved to `server.txt` next to `Xvpn.exe`.
+5. You are connected! Press `Ctrl+C` to disconnect and restore routes/DNS.
 
-1. Go to the [Releases](../../releases/latest) page and download **`Xvpn.exe`**.
-2. Double-click the downloaded **`Xvpn.exe`**.
-5. **First Run:** A console window will pop up asking for your Server IP. Type the IP address of your AWS/VPS server and press Enter. It will be saved to a `server.txt` file.
-6. **Allow Admin:** Click "Yes" when Windows asks for Administrator privileges (required to create the virtual network adapter).
-7. You are connected! To disconnect, just press `Ctrl+C` in the console window.
+You can also pass explicit arguments:
+```powershell
+.\Xvpn.exe connect --server <SERVER_IP> --port 51820
+.\Xvpn.exe benchmark udp --host <SERVER_IP> --port 51820 --packets 1000 --payload 64
+```
+
+#### Option B: Desktop GUI (`client-gui`)
+```powershell
+cd client-gui
+npm install
+npm run tauri build
+```
 
 ---
 
 ## 🚑 Troubleshooting & Common Problems
 
-Here are the most common issues users face and how to fix them:
-
 > [!WARNING]
 > **Error: "Server not responding (timeout)"**
-> - **Cause:** The client sent a connection request to the server, but the server never replied.
-> - **Solution:** Check your AWS Security Group / Firewall. Ensure **Inbound UDP Port 51820** is open. Also, ensure you typed the correct Server IP.
+> - **Cause:** The client sent a ping to the server, but got no reply.
+> - **Solution:** Verify **Inbound UDP Port 51820** is open in your cloud firewall / Security Group, check `systemctl status xvpn`, and confirm the server IP is correct.
 
 > [!IMPORTANT]
-> **Error: "Failed to elevate: Admin privileges required"**
-> - **Cause:** You clicked "No" on the User Account Control (UAC) prompt, or ran it from a restricted shell.
-> - **Solution:** Xvpn must run as Administrator to create the `Wintun` virtual network adapter and modify Windows routing tables. Run it again and click "Yes".
+> **Error: "Admin privileges required" / UAC cancelled**
+> - **Cause:** Xvpn must run as Administrator to create the `Wintun` virtual adapter and modify Windows routing tables.
+> - **Solution:** Run it again and click "Yes" on the UAC prompt.
 
 > [!NOTE]
-> **Problem: "I entered the wrong IP on the first run and now it's stuck!"**
-> - **Cause:** The client remembered the wrong IP.
-> - **Solution:** Open the folder containing `Xvpn.exe`. You will see a file named `server.txt`. Open it and change the IP, or simply delete the file to make the client prompt you again.
+> **Problem: "I entered the wrong IP on the first run!"**
+> - **Solution:** Edit or delete `server.txt` next to `Xvpn.exe` to enter a new server IP.
 
 > [!WARNING]
-> **Problem: "It says Connected, but my internet doesn't work!"**
-> - **Cause:** The VPN tunnel is established, but your Linux server is not routing traffic to the internet.
-> - **Solution:** SSH into your Linux server and verify IP forwarding is enabled by running `cat /proc/sys/net/ipv4/ip_forward` (it should output `1`). If not, the `install_server.sh` script may have failed. 
+> **Problem: "Connected, but internet doesn't work!"**
+> - **Solution:** SSH into your Linux server and verify:
+>   - `cat /proc/sys/net/ipv4/ip_forward` outputs `1`
+>   - `iptables -t nat -L POSTROUTING -v -n` has the `MASQUERADE` rule for `10.8.0.0/24`
+>   - `iptables -L FORWARD -v -n` allows `10.8.0.0/24`
+>   - If missing, re-run the `install.sh` command above.
 
 ## 📝 License
 

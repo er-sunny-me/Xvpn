@@ -413,11 +413,18 @@ checksum = "c8d4a3bb8b1e0c1050499d1815f5ab16d04f0959b233085fb31653fbfc9d98f9"
 name = "client"
 version = "1.0.0"
 dependencies = [
- "bincode",
  "clap",
+ "client-core",
  "ctrlc",
  "serde",
  "serde_json",
+ "shared",
+]
+
+[[package]]
+name = "client-core"
+version = "1.0.0"
+dependencies = [
  "shared",
  "windows-sys 0.59.0",
  "wintun",
@@ -2900,10 +2907,7 @@ dependencies = [
 name = "server"
 version = "0.1.0"
 dependencies = [
- "bincode",
  "clap",
- "serde",
- "serde_json",
  "shared",
  "tun",
 ]
@@ -4412,15 +4416,9 @@ dependencies = [
 name = "xvpn-gui"
 version = "1.0.0"
 dependencies = [
- "bincode",
- "ctrlc",
- "serde",
- "serde_json",
- "shared",
+ "client-core",
  "tauri",
  "tauri-build",
- "windows-sys 0.59.0",
- "wintun",
 ]
 
 [[package]]

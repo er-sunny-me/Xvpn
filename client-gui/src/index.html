@@ -16,17 +16,19 @@
 
       <div class="card">
         <div class="input-group">
-          <label for="server-ip">Server IP (Leave empty for Free Public Server)</label>
-          <input id="server-ip" type="text" placeholder="Default: 13.235.67.162" />
+          <label for="server-ip">Server IP or Domain</label>
+          <input id="server-ip" type="text" placeholder="e.g. 203.0.113.10 or vpn.example.com" autocomplete="off" spellcheck="false" />
         </div>
 
         <button id="toggle-btn" class="btn-connect">Connect</button>
-        
+
         <div class="status-container">
           <p id="status-text" class="status-disconnected">Disconnected</p>
           <p id="log-text" class="log-text"></p>
         </div>
       </div>
+
+      <p class="security-note">Educational prototype · Traffic is currently unencrypted</p>
     </div>
   </body>
 </html>

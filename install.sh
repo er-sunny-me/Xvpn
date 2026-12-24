@@ -62,6 +62,8 @@ iptables -D FORWARD -s 10.8.0.0/24 -j ACCEPT 2>/dev/null || true
 iptables -A FORWARD -s 10.8.0.0/24 -j ACCEPT
 iptables -D FORWARD -d 10.8.0.0/24 -m state --state RELATED,ESTABLISHED -j ACCEPT 2>/dev/null || true
 iptables -A FORWARD -d 10.8.0.0/24 -m state --state RELATED,ESTABLISHED -j ACCEPT
+iptables -t mangle -D FORWARD -p tcp --tcp-flags SYN,RST SYN -j TCPMSS --clamp-mss-to-pmtu 2>/dev/null || true
+iptables -t mangle -A FORWARD -p tcp --tcp-flags SYN,RST SYN -j TCPMSS --clamp-mss-to-pmtu
 netfilter-persistent save >/dev/null 2>&1 || true
 
 if command -v ufw >/dev/null 2>&1 && ufw status | grep -q "Status: active"; then
