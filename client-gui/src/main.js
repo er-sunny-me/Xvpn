@@ -7,8 +7,15 @@ window.addEventListener("DOMContentLoaded", () => {
   const toggleBtn = document.getElementById("toggle-btn");
   const ipInput = document.getElementById("server-ip");
   const pskInput = document.getElementById("psk-key");
+  const toggleKeyBtn = document.getElementById("toggle-key");
   const statusText = document.getElementById("status-text");
   const logText = document.getElementById("log-text");
+
+  toggleKeyBtn.addEventListener("click", () => {
+    const hidden = pskInput.type === "password";
+    pskInput.type = hidden ? "text" : "password";
+    toggleKeyBtn.textContent = hidden ? "Hide" : "Show";
+  });
 
   const setDisconnectedUi = (message = "") => {
     isConnected = false;

@@ -22,7 +22,10 @@
 
         <div class="input-group">
           <label for="psk-key">Encryption Key (64-char hex PSK)</label>
-          <input id="psk-key" type="password" placeholder="Paste key from /etc/xvpn/psk.key" autocomplete="off" spellcheck="false" />
+          <div class="key-row">
+            <input id="psk-key" type="password" placeholder="Paste key from /etc/xvpn/psk.key" autocomplete="off" spellcheck="false" />
+            <button type="button" id="toggle-key" class="btn-eye" aria-label="Show encryption key">Show</button>
+          </div>
         </div>
 
         <button id="toggle-btn" class="btn-connect">Connect</button>

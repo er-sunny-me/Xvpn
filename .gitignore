@@ -3,6 +3,7 @@ client-gui/src-tauri/target/
 node_modules/
 client-gui/node_modules/
 Xvpn.exe
+Xvpn-GUI.exe
 *.tar.gz
 server.txt
 psk.txt
