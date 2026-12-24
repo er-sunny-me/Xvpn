@@ -1,0 +1,49 @@
+name: Release Windows Clients
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust stable toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo registry & build
+        uses: Swatinem/rust-cache@v2
+
+      - name: Run unit tests
+        run: cargo test -p shared -p client-core
+
+      - name: Build Xvpn CLI (release)
+        run: cargo build --release -p client
+
+      - name: Build Xvpn GUI (release)
+        run: cargo build --release -p xvpn-gui --features custom-protocol
+
+      - name: Collect release artifacts
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          Copy-Item "target/release/Xvpn.exe" "dist/Xvpn.exe" -Force
+          Copy-Item "target/release/xvpn-gui.exe" "dist/Xvpn-GUI.exe" -Force
+          Get-ChildItem dist | Select-Object Name, Length
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist/Xvpn.exe
+            dist/Xvpn-GUI.exe
+          generate_release_notes: true
