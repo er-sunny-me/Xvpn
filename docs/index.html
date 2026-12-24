@@ -1,0 +1,123 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Xvpn — Two-Way Request Routing</title>
+    <link rel="stylesheet" href="styles.css" />
+    <script src="app.js" defer></script>
+  </head>
+  <body>
+    <main class="page">
+      <!-- Minimal Top Bar -->
+      <header class="topbar">
+        <div class="brand">
+          <span class="brand-mark">X</span>
+          <span class="brand-name">Xvpn</span>
+        </div>
+
+        <div class="top-controls">
+          <div class="segmented" role="group" aria-label="VPN state">
+            <button type="button" class="seg-btn" id="mode-off" data-i18n="vpnOff">VPN Off</button>
+            <button type="button" class="seg-btn active" id="mode-on" data-i18n="vpnOn">VPN On</button>
+          </div>
+          <div class="segmented" role="group" aria-label="Language">
+            <button type="button" class="seg-btn active" data-lang="en">EN</button>
+            <button type="button" class="seg-btn" data-lang="hi">Hinglish</button>
+          </div>
+        </div>
+      </header>
+
+      <!-- Focused Title -->
+      <section class="intro">
+        <h1 data-i18n="title">Two-way request &amp; response routing</h1>
+        <p id="subtitle" data-i18n="subtitleOn">
+          See every stop when you send a request (→) and every stop when the reply comes back (←).
+        </p>
+      </section>
+
+      <!-- Visual Two-Way Stage -->
+      <section class="stage" aria-label="Two-way request routing visualization">
+        <!-- Direction Badge -->
+        <div class="direction-pill" id="direction-pill">
+          <span class="dot"></span>
+          <span id="direction-text">Sending → Going to website</span>
+        </div>
+
+        <!-- Two-Way Animated Lanes + Stops -->
+        <div class="route-canvas" id="route-canvas">
+          <!-- OUTBOUND LANE (TOP) -->
+          <div class="lane-row">
+            <span class="lane-label lane-send" data-i18n="laneSend">SEND →</span>
+            <div class="lane-track">
+              <div class="track-line send-line" id="send-line"></div>
+              <div class="packet packet-send" id="packet-send">
+                <span id="packet-send-icon">REQ</span>
+              </div>
+            </div>
+          </div>
+
+          <!-- NODES -->
+          <div class="stops" id="stops"></div>
+
+          <!-- INBOUND LANE (BOTTOM) -->
+          <div class="lane-row">
+            <span class="lane-label lane-recv" data-i18n="laneRecv">← RECV</span>
+            <div class="lane-track">
+              <div class="track-line recv-line" id="recv-line"></div>
+              <div class="packet packet-recv" id="packet-recv">
+                <span id="packet-recv-icon">RES</span>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Full Two-Way Trail Pills -->
+        <div class="trails">
+          <div class="trail-box">
+            <span class="trail-title trail-send-text" data-i18n="trailSend">Sending (→)</span>
+            <div class="trail-chips" id="trail-send"></div>
+          </div>
+          <div class="trail-box">
+            <span class="trail-title trail-recv-text" data-i18n="trailRecv">Receiving (←)</span>
+            <div class="trail-chips" id="trail-recv"></div>
+          </div>
+        </div>
+
+        <!-- Live Step Explanation -->
+        <div class="step-card">
+          <div class="step-meta">
+            <span class="step-badge" id="step-badge">STEP 1 / 10</span>
+            <span class="ip-badge" id="ip-badge">From: 10.8.0.2</span>
+          </div>
+          <h2 id="step-title">1. You open a website</h2>
+          <p id="step-desc"></p>
+        </div>
+
+        <!-- Controls -->
+        <div class="controls">
+          <button type="button" class="btn btn-ghost" id="btn-prev" data-i18n="prev">← Back</button>
+          <button type="button" class="btn btn-primary" id="btn-play">▶ Play</button>
+          <button type="button" class="btn btn-ghost" id="btn-next" data-i18n="next">Next →</button>
+          <button type="button" class="btn btn-ghost" id="btn-reset" data-i18n="reset">↺ Reset</button>
+        </div>
+      </section>
+
+      <!-- Compact Summary Strip -->
+      <section class="summary-strip" aria-label="Key takeaway">
+        <div class="summary-item">
+          <span class="s-label" data-i18n="seenLabel">Website sees IP</span>
+          <strong id="seen-ip" class="ip-hidden">VPN Server IP</strong>
+        </div>
+        <div class="summary-item">
+          <span class="s-label" data-i18n="pathLabel">Two-way path</span>
+          <strong id="path-label">PC ⇄ Xvpn ⇄ ISP ⇄ Server ⇄ Site</strong>
+        </div>
+        <div class="summary-item">
+          <span class="s-label" data-i18n="ispLabel">ISP sees</span>
+          <strong id="isp-label" class="ip-hidden">Encrypted UDP → Server IP</strong>
+        </div>
+      </section>
+    </main>
+  </body>
+</html>

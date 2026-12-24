@@ -1,6 +1,7 @@
 use shared::{
     DEFAULT_PORT, DEFAULT_TUN_GATEWAY, DEFAULT_TUN_IP, DEFAULT_TUN_MTU, DEFAULT_TUN_NETMASK,
-    Message, decode_message, encode_message, parse_ipv4_endpoints,
+    Direction, KEY_LEN, Message, ReplayTracker, TunnelCipher, open_message, parse_ipv4_endpoints,
+    seal_message,
 };
 use std::env;
 use std::ffi::OsStr;
@@ -14,6 +15,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
+
+pub use shared::parse_key_hex;
 
 /// Embedded Wintun driver binary (single canonical copy for both CLI and GUI).
 pub const WINTUN_DLL: &[u8] = include_bytes!("../wintun.dll");
@@ -29,10 +32,11 @@ pub struct VpnConfig {
     pub tun_gateway: Ipv4Addr,
     pub dns_server: Ipv4Addr,
     pub mtu: u16,
+    pub psk: [u8; KEY_LEN],
 }
 
 impl VpnConfig {
-    pub fn with_server(server: impl Into<String>) -> Self {
+    pub fn with_server_and_psk(server: impl Into<String>, psk: [u8; KEY_LEN]) -> Self {
         Self {
             server: server.into(),
             port: DEFAULT_PORT,
@@ -45,6 +49,7 @@ impl VpnConfig {
                 .expect("valid default tun_gateway"),
             dns_server: DEFAULT_DNS.parse().expect("valid default dns"),
             mtu: DEFAULT_TUN_MTU,
+            psk,
         }
     }
 }
@@ -91,20 +96,26 @@ impl Drop for VpnHandle {
     }
 }
 
-// ─── Saved Server Config (exe-relative) ──────────────────────────
+// ─── Saved Config (exe-relative) ─────────────────────────────────
 
-pub fn server_config_path() -> PathBuf {
-    let base_dir = env::current_exe()
+fn exe_dir() -> PathBuf {
+    env::current_exe()
         .ok()
         .and_then(|p| p.parent().map(|d| d.to_path_buf()))
         .or_else(|| env::current_dir().ok())
-        .unwrap_or_default();
-    base_dir.join("server.txt")
+        .unwrap_or_default()
+}
+
+pub fn server_config_path() -> PathBuf {
+    exe_dir().join("server.txt")
+}
+
+pub fn psk_config_path() -> PathBuf {
+    exe_dir().join("psk.txt")
 }
 
 pub fn load_saved_server() -> Option<String> {
-    let path = server_config_path();
-    let contents = fs::read_to_string(path).ok()?;
+    let contents = fs::read_to_string(server_config_path()).ok()?;
     let trimmed = contents.trim();
     if trimmed.is_empty() {
         None
@@ -128,6 +139,24 @@ pub fn save_server(server: &str) -> Result<PathBuf, String> {
     let valid = validate_server_input(server)?;
     let path = server_config_path();
     fs::write(&path, &valid).map_err(|e| format!("Failed to save server.txt: {}", e))?;
+    Ok(path)
+}
+
+pub fn load_saved_psk_hex() -> Option<String> {
+    let contents = fs::read_to_string(psk_config_path()).ok()?;
+    let trimmed = contents.trim();
+    if parse_key_hex(trimmed).is_ok() {
+        Some(trimmed.to_lowercase())
+    } else {
+        None
+    }
+}
+
+pub fn save_psk_hex(hex: &str) -> Result<PathBuf, String> {
+    let _ = parse_key_hex(hex).map_err(|e| e.to_string())?;
+    let normalized = hex.trim().to_lowercase();
+    let path = psk_config_path();
+    fs::write(&path, &normalized).map_err(|e| format!("Failed to save psk.txt: {}", e))?;
     Ok(path)
 }
 
@@ -274,7 +303,6 @@ pub fn extract_wintun_dll() -> Result<PathBuf, String> {
         let tmp_path = dll_path.with_extension("dll.tmp");
         fs::write(&tmp_path, WINTUN_DLL)
             .map_err(|e| format!("Failed to write Wintun DLL: {}", e))?;
-        // Overwrite existing file cleanly on Windows.
         if dll_path.exists() {
             let _ = fs::remove_file(&dll_path);
         }
@@ -329,20 +357,40 @@ pub fn parse_default_gateway(route_print_output: &str) -> Option<Ipv4Addr> {
 pub fn cleanup_routes(server_ip: &str) {
     let iface_arg = format!("interface={}", ADAPTER_NAME);
     let _ = Command::new("netsh")
-        .args(["interface", "ipv4", "delete", "route", "0.0.0.0/1", &iface_arg])
+        .args([
+            "interface",
+            "ipv4",
+            "delete",
+            "route",
+            "0.0.0.0/1",
+            &iface_arg,
+        ])
         .output();
     let _ = Command::new("netsh")
-        .args(["interface", "ipv4", "delete", "route", "128.0.0.0/1", &iface_arg])
+        .args([
+            "interface",
+            "ipv4",
+            "delete",
+            "route",
+            "128.0.0.0/1",
+            &iface_arg,
+        ])
         .output();
 
     if !server_ip.is_empty() {
         let _ = Command::new("route").args(["delete", server_ip]).output();
     }
 
-    // Reset static DNS assigned to the virtual adapter.
     let name_arg = format!("name={}", ADAPTER_NAME);
     let _ = Command::new("netsh")
-        .args(["interface", "ipv4", "set", "dnsservers", &name_arg, "source=dhcp"])
+        .args([
+            "interface",
+            "ipv4",
+            "set",
+            "dnsservers",
+            &name_arg,
+            "source=dhcp",
+        ])
         .output();
 }
 
@@ -359,12 +407,15 @@ pub fn resolve_ipv4_endpoint(server: &str, port: u16) -> Result<SocketAddr, Stri
 
 // ─── Tunnel Lifecycle ────────────────────────────────────────────
 
-/// Establishes the VPN tunnel, verifies server Pong, configures routes/MTU/DNS,
-/// and starts cleanly stoppable TX/RX forwarding threads.
+/// Establishes an XChaCha20-Poly1305 encrypted VPN tunnel, verifies authenticated server Pong,
+/// configures routes/MTU/DNS, and starts cleanly stoppable TX/RX forwarding threads.
 pub fn connect<F>(config: &VpnConfig, mut on_status: F) -> Result<VpnHandle, String>
 where
     F: FnMut(&str),
 {
+    let cipher = Arc::new(TunnelCipher::new(&config.psk).map_err(|e| e.to_string())?);
+    let mut replay = ReplayTracker::new(Duration::from_secs(120), 8);
+
     on_status("Loading Wintun driver...");
     let dll_path = extract_wintun_dll()?;
     let wintun = unsafe { wintun::load_from_path(&dll_path) }
@@ -418,7 +469,7 @@ where
 
     thread::sleep(Duration::from_secs(1));
 
-    on_status("Connecting to server...");
+    on_status("Performing encrypted handshake...");
     let server_addr = resolve_ipv4_endpoint(&config.server, config.port)?;
     let socket = Arc::new(
         UdpSocket::bind("0.0.0.0:0").map_err(|e| format!("Failed to bind UDP socket: {}", e))?,
@@ -428,10 +479,9 @@ where
         seq: 0,
         payload: vec![],
     };
-    let encoded_ping = encode_message(&ping_msg)
-        .map_err(|e| format!("Failed to serialize handshake ping: {}", e))?;
+    let sealed_ping = seal_message(&cipher, Direction::ClientToServer, &ping_msg)?;
     socket
-        .send_to(&encoded_ping, server_addr)
+        .send_to(&sealed_ping, server_addr)
         .map_err(|e| format!("Failed to reach server: {}", e))?;
 
     socket
@@ -444,13 +494,25 @@ where
             if from != server_addr {
                 return Err(format!("Unexpected handshake reply from {}", from));
             }
-            match decode_message(&ping_buf[..size]) {
+            match open_message(
+                &cipher,
+                &mut replay,
+                Direction::ServerToClient,
+                &ping_buf[..size],
+            ) {
                 Ok(Message::Pong { seq: 0, .. }) => {}
                 Ok(_) => return Err("Invalid handshake response from server".into()),
-                Err(e) => return Err(format!("Malformed server response: {}", e)),
+                Err(e) => {
+                    return Err(format!(
+                        "Authentication failed (wrong key or server error): {}",
+                        e
+                    ));
+                }
             }
         }
-        Err(_) => return Err("Server not responding (timeout)".into()),
+        Err(_) => {
+            return Err("Server not responding (timeout — check IP, port 51820/udp, and encryption key)".into());
+        }
     }
 
     // Use a short read timeout so the RX thread exits cleanly on stop().
@@ -523,10 +585,11 @@ where
 
     let running = Arc::new(AtomicBool::new(true));
 
-    // Thread: Wintun -> UDP
+    // Thread: Wintun -> Encrypt -> UDP
     let tx_running = Arc::clone(&running);
     let tx_session = Arc::clone(&session);
     let tx_socket = Arc::clone(&socket);
+    let tx_cipher = Arc::clone(&cipher);
     let tx_thread = thread::spawn(move || {
         while tx_running.load(Ordering::SeqCst) {
             match tx_session.receive_blocking() {
@@ -538,8 +601,8 @@ where
                     let msg = Message::IpPacket {
                         payload: bytes.to_vec(),
                     };
-                    if let Ok(encoded) = encode_message(&msg) {
-                        let _ = tx_socket.send_to(&encoded, server_addr);
+                    if let Ok(frame) = seal_message(&tx_cipher, Direction::ClientToServer, &msg) {
+                        let _ = tx_socket.send_to(&frame, server_addr);
                     }
                 }
                 Err(_) => break,
@@ -547,10 +610,11 @@ where
         }
     });
 
-    // Thread: UDP -> Wintun
+    // Thread: UDP -> Decrypt/Verify -> Wintun
     let rx_running = Arc::clone(&running);
     let rx_session = Arc::clone(&session);
     let rx_socket = Arc::clone(&socket);
+    let rx_cipher = Arc::clone(&cipher);
     let rx_thread = thread::spawn(move || {
         let mut buf = [0u8; 65535];
         while rx_running.load(Ordering::SeqCst) {
@@ -559,7 +623,12 @@ where
                     if from != server_addr {
                         continue;
                     }
-                    if let Ok(Message::IpPacket { payload }) = decode_message(&buf[..size]) {
+                    if let Ok(Message::IpPacket { payload }) = open_message(
+                        &rx_cipher,
+                        &mut replay,
+                        Direction::ServerToClient,
+                        &buf[..size],
+                    ) {
                         if payload.len() > u16::MAX as usize
                             || parse_ipv4_endpoints(&payload).is_none()
                         {

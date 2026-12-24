@@ -1,8 +1,8 @@
 #![windows_subsystem = "windows"]
 
 use client_core::{
-    VpnConfig, VpnHandle, connect, elevate_self, is_elevated, load_saved_server, save_server,
-    validate_server_input,
+    VpnConfig, VpnHandle, connect, elevate_self, is_elevated, load_saved_psk_hex,
+    load_saved_server, parse_key_hex, save_psk_hex, save_server, validate_server_input,
 };
 use std::sync::{Arc, Mutex};
 use tauri::{Manager, State, Window};
@@ -32,20 +32,27 @@ fn get_saved_ip() -> String {
 }
 
 #[tauri::command]
+fn get_saved_psk() -> String {
+    load_saved_psk_hex().unwrap_or_default()
+}
+
+#[tauri::command]
 async fn connect_vpn(
     window: Window,
     state: State<'_, AppState>,
     ip: String,
+    psk: String,
 ) -> Result<(), String> {
     let server = validate_server_input(&ip)?;
+    let key = parse_key_hex(&psk).map_err(|e| e.to_string())?;
     let _ = save_server(&server);
+    let _ = save_psk_hex(&psk);
 
     let vpn_arc = Arc::clone(&state.vpn);
 
-    // Run blocking Wintun/route/UDP setup off the async executor thread.
     tauri::async_runtime::spawn_blocking(move || {
         stop_active_vpn(&vpn_arc);
-        let config = VpnConfig::with_server(server);
+        let config = VpnConfig::with_server_and_psk(server, key);
         let handle = connect(&config, |msg| log_ui(&window, msg))?;
 
         let mut guard = vpn_arc.lock().unwrap_or_else(|e| e.into_inner());
@@ -79,6 +86,7 @@ fn main() {
         .manage(AppState::default())
         .invoke_handler(tauri::generate_handler![
             get_saved_ip,
+            get_saved_psk,
             connect_vpn,
             disconnect_vpn
         ])

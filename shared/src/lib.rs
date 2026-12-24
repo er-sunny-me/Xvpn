@@ -2,14 +2,22 @@ use bincode::Options;
 use serde::{Deserialize, Serialize};
 use std::net::Ipv4Addr;
 
+pub mod crypto;
+
+pub use crypto::{
+    CryptoError, Direction, KEY_HEX_LEN, KEY_LEN, ReplayTracker, TunnelCipher, WIRE_OVERHEAD,
+    generate_key, generate_key_hex, key_to_hex, parse_key_hex,
+};
+
 pub const DEFAULT_PORT: u16 = 51820;
 pub const DEFAULT_TUN_IP: &str = "10.8.0.2";
 pub const DEFAULT_TUN_SERVER_IP: &str = "10.8.0.1";
 pub const DEFAULT_TUN_NETMASK: &str = "255.255.255.0";
 pub const DEFAULT_TUN_GATEWAY: &str = "10.8.0.1";
-pub const DEFAULT_TUN_MTU: u16 = 1400;
+/// Conservative MTU so IPv4 + UDP + bincode + XChaCha20-Poly1305 overhead stays well under 1500 B.
+pub const DEFAULT_TUN_MTU: u16 = 1380;
 pub const MAX_IP_PACKET_SIZE: usize = 65535;
-/// Upper bound for a serialized `Message` over UDP (enum tag + length/seq + max IP packet).
+/// Upper bound for a serialized `Message` before encryption (enum tag + length/seq + max IP packet).
 pub const MAX_WIRE_MESSAGE_SIZE: usize = MAX_IP_PACKET_SIZE + 64;
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
@@ -19,8 +27,7 @@ pub enum Message {
     IpPacket { payload: Vec<u8> },
 }
 
-/// Serializes a `Message` using fixed-int little-endian bincode (compatible with `bincode::serialize`)
-/// while enforcing `MAX_WIRE_MESSAGE_SIZE`.
+/// Serializes a `Message` using fixed-int little-endian bincode while enforcing `MAX_WIRE_MESSAGE_SIZE`.
 pub fn encode_message(msg: &Message) -> Result<Vec<u8>, bincode::Error> {
     bincode::DefaultOptions::new()
         .with_fixint_encoding()
@@ -38,6 +45,34 @@ pub fn decode_message(bytes: &[u8]) -> Result<Message, bincode::Error> {
         .reject_trailing_bytes()
         .with_limit(MAX_WIRE_MESSAGE_SIZE as u64)
         .deserialize(bytes)
+}
+
+/// Serializes and encrypts a `Message` using XChaCha20-Poly1305.
+pub fn seal_message(
+    cipher: &TunnelCipher,
+    direction: Direction,
+    msg: &Message,
+) -> Result<Vec<u8>, String> {
+    let plaintext = encode_message(msg).map_err(|e| format!("Serialize error: {}", e))?;
+    cipher
+        .seal(direction, &plaintext)
+        .map_err(|e| e.to_string())
+}
+
+/// Decrypts, authenticates, checks anti-replay, and decodes a `Message`.
+pub fn open_message(
+    cipher: &TunnelCipher,
+    replay: &mut ReplayTracker,
+    expected_direction: Direction,
+    frame: &[u8],
+) -> Result<Message, String> {
+    let (session_id, counter, plaintext) = cipher
+        .open(expected_direction, frame)
+        .map_err(|e| e.to_string())?;
+    if !replay.verify(session_id, counter, std::time::Instant::now()) {
+        return Err(CryptoError::ReplayDetected.to_string());
+    }
+    decode_message(&plaintext).map_err(|e| format!("Decode error: {}", e))
 }
 
 /// Validates an IPv4 packet header and returns `(src, dst)` if well-formed.
@@ -114,11 +149,32 @@ mod tests {
 
     #[test]
     fn decode_rejects_crafted_huge_length() {
-        // Variant 2 (IpPacket) with forged u64 length = u64::MAX
         let mut forged = Vec::new();
         forged.extend_from_slice(&2u32.to_le_bytes());
         forged.extend_from_slice(&u64::MAX.to_le_bytes());
         assert!(decode_message(&forged).is_err());
+    }
+
+    #[test]
+    fn encrypted_message_roundtrip_and_replay_protection() {
+        let key = generate_key().unwrap();
+        let client = TunnelCipher::new(&key).unwrap();
+        let server = TunnelCipher::new(&key).unwrap();
+        let mut server_replay = ReplayTracker::new(std::time::Duration::from_secs(60), 16);
+
+        let msg = Message::IpPacket {
+            payload: sample_ipv4_packet(Ipv4Addr::new(10, 8, 0, 2), Ipv4Addr::new(1, 1, 1, 1)),
+        };
+        let frame = seal_message(&client, Direction::ClientToServer, &msg).unwrap();
+
+        let opened =
+            open_message(&server, &mut server_replay, Direction::ClientToServer, &frame).unwrap();
+        assert_eq!(opened, msg);
+
+        // Exact replay must be blocked
+        assert!(
+            open_message(&server, &mut server_replay, Direction::ClientToServer, &frame).is_err()
+        );
     }
 
     #[test]

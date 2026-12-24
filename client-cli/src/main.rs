@@ -1,13 +1,14 @@
 use clap::{Parser, Subcommand};
 use client_core::{
     DEFAULT_DNS, VpnConfig, connect, elevate_self, enable_virtual_terminal, is_elevated,
-    load_saved_server, resolve_ipv4_endpoint, save_server, server_config_path,
-    validate_server_input,
+    load_saved_psk_hex, load_saved_server, psk_config_path, resolve_ipv4_endpoint, save_psk_hex,
+    save_server, server_config_path, validate_server_input,
 };
 use serde::Serialize;
 use shared::{
     DEFAULT_PORT, DEFAULT_TUN_GATEWAY, DEFAULT_TUN_IP, DEFAULT_TUN_MTU, DEFAULT_TUN_NETMASK,
-    Message, decode_message, encode_message,
+    Direction, KEY_LEN, Message, ReplayTracker, TunnelCipher, generate_key_hex, open_message,
+    parse_key_hex, seal_message,
 };
 use std::fs;
 use std::io::{self, Write};
@@ -21,7 +22,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 #[command(
     name = "Xvpn",
     version = "1.0.0",
-    about = "A lightweight educational VPN client"
+    about = "An XChaCha20-Poly1305 encrypted VPN client"
 )]
 struct Cli {
     #[command(subcommand)]
@@ -36,6 +37,8 @@ enum Commands {
         server: Option<String>,
         #[arg(long, default_value_t = DEFAULT_PORT)]
         port: u16,
+        #[arg(long, env = "XVPN_PSK")]
+        psk: Option<String>,
         #[arg(long, default_value = DEFAULT_TUN_IP)]
         tun_ip: Ipv4Addr,
         #[arg(long, default_value = DEFAULT_TUN_NETMASK)]
@@ -47,7 +50,9 @@ enum Commands {
         #[arg(long, default_value_t = DEFAULT_TUN_MTU)]
         mtu: u16,
     },
-    /// Run a UDP RTT benchmark against the server
+    /// Generate a random 256-bit pre-shared key (64 hex chars)
+    GenerateKey,
+    /// Run an encrypted UDP RTT benchmark against the server
     Benchmark {
         #[arg(default_value = "udp")]
         protocol: String,
@@ -55,6 +60,8 @@ enum Commands {
         host: String,
         #[arg(long, default_value_t = DEFAULT_PORT)]
         port: u16,
+        #[arg(long, env = "XVPN_PSK")]
+        psk: Option<String>,
         #[arg(long, default_value_t = 10000)]
         packets: u64,
         #[arg(long, default_value_t = 64)]
@@ -83,7 +90,7 @@ fn print_banner() {
     println!("  ╔══════════════════════════════════════╗");
     println!("  ║         \x1b[36m🔒 Xvpn Client v1.0\x1b[0m          ║");
     println!("  ╚══════════════════════════════════════╝");
-    println!("  \x1b[33mWarning:\x1b[0m Educational prototype (unencrypted UDP tunnel).\n");
+    println!("  \x1b[32mEncryption:\x1b[0m XChaCha20-Poly1305 (256-bit PSK)\n");
 }
 
 fn ensure_admin() {
@@ -110,7 +117,7 @@ fn resolve_server(provided: Option<String>) -> String {
 
     if let Some(saved) = load_saved_server() {
         println!(
-            "  \x1b[36mUsing server from {}:\x1b[0m {}\n",
+            "  \x1b[36mUsing server from {}:\x1b[0m {}",
             server_config_path().display(),
             saved
         );
@@ -133,11 +140,51 @@ fn resolve_server(provided: Option<String>) -> String {
     });
 
     match save_server(&server) {
-        Ok(path) => println!("  \x1b[32mSaved to {}!\x1b[0m\n", path.display()),
-        Err(e) => eprintln!("  \x1b[33mWarning: {}\x1b[0m\n", e),
+        Ok(path) => println!("  \x1b[32mSaved to {}!\x1b[0m", path.display()),
+        Err(e) => eprintln!("  \x1b[33mWarning: {}\x1b[0m", e),
     }
 
     server
+}
+
+fn resolve_psk(provided: Option<String>) -> [u8; KEY_LEN] {
+    if let Some(hex) = provided {
+        return parse_key_hex(&hex).unwrap_or_else(|e| {
+            eprintln!("  \x1b[31mInvalid encryption key: {}\x1b[0m", e);
+            std::process::exit(1);
+        });
+    }
+
+    if let Some(saved) = load_saved_psk_hex() {
+        println!(
+            "  \x1b[36mUsing encryption key from {}\x1b[0m\n",
+            psk_config_path().display()
+        );
+        return parse_key_hex(&saved).expect("validated saved key");
+    }
+
+    println!("\n  \x1b[33mEncryption key not found in psk.txt.\x1b[0m");
+    println!("  (Find it on your server via: sudo cat /etc/xvpn/psk.key)");
+    print!("  Paste 64-char hex encryption key: ");
+    let _ = io::stdout().flush();
+
+    let mut input = String::new();
+    io::stdin().read_line(&mut input).unwrap_or_else(|e| {
+        eprintln!("  \x1b[31mFailed to read key: {}\x1b[0m", e);
+        std::process::exit(1);
+    });
+
+    let key = parse_key_hex(&input).unwrap_or_else(|e| {
+        eprintln!("  \x1b[31mInvalid encryption key: {}\x1b[0m", e);
+        std::process::exit(1);
+    });
+
+    match save_psk_hex(&input) {
+        Ok(path) => println!("  \x1b[32mSaved key to {}!\x1b[0m\n", path.display()),
+        Err(e) => eprintln!("  \x1b[33mWarning: {}\x1b[0m\n", e),
+    }
+
+    key
 }
 
 fn run_cli_tunnel(config: VpnConfig) {
@@ -150,9 +197,10 @@ fn run_cli_tunnel(config: VpnConfig) {
     };
 
     println!();
-    println!("  \x1b[32m✅ VPN Connected!\x1b[0m Your traffic is now routed through the VPN.");
+    println!("  \x1b[32m✅ VPN Connected (Encrypted)!\x1b[0m");
     println!("     Server: \x1b[36m{}:{}\x1b[0m", config.server, config.port);
     println!("     VPN IP: \x1b[36m{}\x1b[0m (MTU {})", config.tun_ip, config.mtu);
+    println!("     Cipher: \x1b[32mXChaCha20-Poly1305\x1b[0m");
     println!();
     println!("  Press \x1b[33mCtrl+C\x1b[0m to disconnect...");
     println!();
@@ -174,7 +222,13 @@ fn run_cli_tunnel(config: VpnConfig) {
     println!("  \x1b[32mVPN Disconnected. Your internet is back to normal.\x1b[0m");
 }
 
-fn run_udp_benchmark(host: &str, port: u16, packets: u64, payload_size: usize) {
+fn run_udp_benchmark(host: &str, port: u16, psk: [u8; KEY_LEN], packets: u64, payload_size: usize) {
+    let cipher = TunnelCipher::new(&psk).unwrap_or_else(|e| {
+        eprintln!("Cipher init error: {}", e);
+        std::process::exit(1);
+    });
+    let mut replay = ReplayTracker::new(Duration::from_secs(60), 8);
+
     let addr = resolve_ipv4_endpoint(host, port).unwrap_or_else(|e| {
         eprintln!("Error: {}", e);
         std::process::exit(1);
@@ -196,29 +250,31 @@ fn run_udp_benchmark(host: &str, port: u16, packets: u64, payload_size: usize) {
             seq,
             payload: payload_data.clone(),
         };
-        let encoded = match encode_message(&msg) {
+        let frame = match seal_message(&cipher, Direction::ClientToServer, &msg) {
             Ok(bytes) => bytes,
             Err(e) => {
-                eprintln!("Payload encoding error: {}", e);
+                eprintln!("Encryption/encoding error: {}", e);
                 std::process::exit(1);
             }
         };
 
         let send_time = Instant::now();
-        if socket.send_to(&encoded, addr).is_err() {
+        if socket.send_to(&frame, addr).is_err() {
             lost += 1;
             continue;
         }
 
         match socket.recv_from(&mut buf) {
-            Ok((size, from)) if from == addr => match decode_message(&buf[..size]) {
-                Ok(Message::Pong {
-                    seq: recv_seq, ..
-                }) if recv_seq == seq => {
-                    rtts.push(send_time.elapsed().as_secs_f64() * 1000.0);
+            Ok((size, from)) if from == addr => {
+                match open_message(&cipher, &mut replay, Direction::ServerToClient, &buf[..size]) {
+                    Ok(Message::Pong {
+                        seq: recv_seq, ..
+                    }) if recv_seq == seq => {
+                        rtts.push(send_time.elapsed().as_secs_f64() * 1000.0);
+                    }
+                    _ => lost += 1,
                 }
-                _ => lost += 1,
-            },
+            }
             _ => lost += 1,
         }
     }
@@ -257,7 +313,7 @@ fn run_udp_benchmark(host: &str, port: u16, packets: u64, payload_size: usize) {
     let packets_per_sec = packets as f64 / test_duration.as_secs_f64().max(f64::EPSILON);
 
     let result = BenchmarkResult {
-        test: "udp_rtt".to_string(),
+        test: "udp_rtt_encrypted".to_string(),
         packets,
         payload_bytes: payload_size,
         min_ms,
@@ -294,15 +350,24 @@ fn main() {
 
     let cli = Cli::parse();
     match cli.command {
+        Some(Commands::GenerateKey) => match generate_key_hex() {
+            Ok(hex) => println!("{}", hex),
+            Err(e) => {
+                eprintln!("Failed to generate key: {}", e);
+                std::process::exit(1);
+            }
+        },
         Some(Commands::Benchmark {
             protocol,
             host,
             port,
+            psk,
             packets,
             payload,
         }) => {
             if protocol == "udp" {
-                run_udp_benchmark(&host, port, packets, payload);
+                let key = resolve_psk(psk);
+                run_udp_benchmark(&host, port, key, packets, payload);
             } else {
                 eprintln!("Unsupported protocol: {}", protocol);
                 std::process::exit(1);
@@ -311,6 +376,7 @@ fn main() {
         Some(Commands::Connect {
             server,
             port,
+            psk,
             tun_ip,
             tun_netmask,
             tun_gateway,
@@ -320,6 +386,7 @@ fn main() {
             print_banner();
             ensure_admin();
             let final_server = resolve_server(server);
+            let key = resolve_psk(psk);
             run_cli_tunnel(VpnConfig {
                 server: final_server,
                 port,
@@ -328,13 +395,15 @@ fn main() {
                 tun_gateway,
                 dns_server: dns,
                 mtu,
+                psk: key,
             });
         }
         None => {
             print_banner();
             ensure_admin();
             let final_server = resolve_server(None);
-            run_cli_tunnel(VpnConfig::with_server(final_server));
+            let key = resolve_psk(None);
+            run_cli_tunnel(VpnConfig::with_server_and_psk(final_server, key));
         }
     }
 }

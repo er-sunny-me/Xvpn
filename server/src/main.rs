@@ -1,17 +1,20 @@
 use clap::Parser;
 use shared::{
-    DEFAULT_PORT, DEFAULT_TUN_MTU, DEFAULT_TUN_NETMASK, DEFAULT_TUN_SERVER_IP, Message,
-    decode_message, encode_message, is_usable_subnet_host, parse_ipv4_endpoints,
+    DEFAULT_PORT, DEFAULT_TUN_MTU, DEFAULT_TUN_NETMASK, DEFAULT_TUN_SERVER_IP, Direction, KEY_LEN,
+    Message, ReplayTracker, TunnelCipher, generate_key_hex, is_usable_subnet_host, open_message,
+    parse_ipv4_endpoints, parse_key_hex, seal_message,
 };
 use std::collections::HashMap;
+use std::fs;
 use std::io::{Read, Write};
 use std::net::{Ipv4Addr, SocketAddr, UdpSocket};
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
 #[derive(Parser, Debug)]
-#[command(version, about = "Xvpn Linux UDP-to-TUN server")]
+#[command(version, about = "Xvpn encrypted Linux UDP-to-TUN server")]
 struct Args {
     #[arg(long, default_value = "0.0.0.0")]
     host: String,
@@ -34,6 +37,18 @@ struct Args {
     /// Seconds after which an idle client virtual-IP route expires.
     #[arg(long, default_value_t = 120)]
     session_timeout_secs: u64,
+
+    /// 64-character hex 256-bit pre-shared key (prefer --psk-file or XVPN_PSK env var).
+    #[arg(long, env = "XVPN_PSK")]
+    psk: Option<String>,
+
+    /// Path to a file containing the 64-character hex pre-shared key.
+    #[arg(long)]
+    psk_file: Option<PathBuf>,
+
+    /// Print a newly generated 256-bit hex pre-shared key and exit.
+    #[arg(long)]
+    generate_key: bool,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -82,14 +97,62 @@ fn lock_unpoisoned<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+fn load_psk(args: &Args) -> Result<[u8; KEY_LEN], String> {
+    if let Some(hex) = &args.psk {
+        return parse_key_hex(hex).map_err(|e| format!("Invalid --psk / XVPN_PSK: {}", e));
+    }
+    if let Some(path) = &args.psk_file {
+        let raw = fs::read_to_string(path)
+            .map_err(|e| format!("Failed to read --psk-file {:?}: {}", path, e))?;
+        return parse_key_hex(&raw).map_err(|e| format!("Invalid key in {:?}: {}", path, e));
+    }
+    let default_path = PathBuf::from("/etc/xvpn/psk.key");
+    if default_path.exists() {
+        let raw = fs::read_to_string(&default_path)
+            .map_err(|e| format!("Failed to read {:?}: {}", default_path, e))?;
+        return parse_key_hex(&raw)
+            .map_err(|e| format!("Invalid key in {:?}: {}", default_path, e));
+    }
+    Err(
+        "No encryption key provided. Pass --psk-file /etc/xvpn/psk.key or set XVPN_PSK. Generate one with: server --generate-key"
+            .into(),
+    )
+}
+
 fn main() {
     let args = Args::parse();
+
+    if args.generate_key {
+        match generate_key_hex() {
+            Ok(hex) => {
+                println!("{}", hex);
+                return;
+            }
+            Err(e) => {
+                eprintln!("Failed to generate key: {}", e);
+                std::process::exit(1);
+            }
+        }
+    }
+
+    let psk = load_psk(&args).unwrap_or_else(|e| {
+        eprintln!("Error: {}", e);
+        std::process::exit(1);
+    });
+    let cipher = Arc::new(TunnelCipher::new(&psk).unwrap_or_else(|e| {
+        eprintln!("Failed to initialize cipher: {}", e);
+        std::process::exit(1);
+    }));
+
     let addr = format!("{}:{}", args.host, args.port);
     let socket = UdpSocket::bind(&addr).unwrap_or_else(|e| {
         eprintln!("Failed to bind UDP socket on {}: {}", addr, e);
         std::process::exit(1);
     });
-    println!("Server listening on {} (MTU {}, session timeout {}s)", addr, args.mtu, args.session_timeout_secs);
+    println!(
+        "Server listening on {} (XChaCha20-Poly1305, MTU {}, session timeout {}s)",
+        addr, args.mtu, args.session_timeout_secs
+    );
 
     let mut config = tun::Configuration::default();
     config
@@ -100,15 +163,24 @@ fn main() {
         .up();
 
     let tun_device = tun::create(&config).unwrap_or_else(|e| {
-        eprintln!("Failed to create TUN device '{}': {}. Are you running as root?", args.tun_name, e);
+        eprintln!(
+            "Failed to create TUN device '{}': {}. Are you running as root?",
+            args.tun_name, e
+        );
         std::process::exit(1);
     });
-    println!("TUN device '{}' ({}/{}) created successfully.", args.tun_name, args.tun_ip, args.tun_netmask);
+    println!(
+        "TUN device '{}' ({}/{}) created successfully.",
+        args.tun_name, args.tun_ip, args.tun_netmask
+    );
     let (mut tun_reader, mut tun_writer) = tun_device.split();
 
     let socket = Arc::new(socket);
     let socket_rx = Arc::clone(&socket);
     let socket_tx = Arc::clone(&socket);
+
+    let cipher_rx = Arc::clone(&cipher);
+    let cipher_tx = Arc::clone(&cipher);
 
     let session_timeout = Duration::from_secs(args.session_timeout_secs);
     let clients = Arc::new(Mutex::new(ClientTable::new(session_timeout)));
@@ -118,13 +190,20 @@ fn main() {
     let tun_ip = args.tun_ip;
     let tun_netmask = args.tun_netmask;
 
-    // Thread 1: Read from UDP, validate, update per-IP route table, write to TUN
+    // Thread 1: Read from UDP, decrypt + authenticate + anti-replay, validate IP, write to TUN
     thread::spawn(move || {
         let mut buf = [0u8; 65535];
+        let mut replay = ReplayTracker::new(session_timeout, 1024);
+
         loop {
             match socket_rx.recv_from(&mut buf) {
                 Ok((size, src)) => {
-                    let msg = match decode_message(&buf[..size]) {
+                    let msg = match open_message(
+                        &cipher_rx,
+                        &mut replay,
+                        Direction::ClientToServer,
+                        &buf[..size],
+                    ) {
                         Ok(m) => m,
                         Err(_) => continue,
                     };
@@ -132,8 +211,10 @@ fn main() {
                     match msg {
                         Message::Ping { seq, payload } => {
                             let pong = Message::Pong { seq, payload };
-                            if let Ok(encoded) = encode_message(&pong) {
-                                let _ = socket_rx.send_to(&encoded, src);
+                            if let Ok(frame) =
+                                seal_message(&cipher_rx, Direction::ServerToClient, &pong)
+                            {
+                                let _ = socket_rx.send_to(&frame, src);
                             }
                         }
                         Message::IpPacket { payload } => {
@@ -142,7 +223,9 @@ fn main() {
                                 None => continue,
                             };
 
-                            if src_ip == tun_ip || !is_usable_subnet_host(src_ip, tun_ip, tun_netmask) {
+                            if src_ip == tun_ip
+                                || !is_usable_subnet_host(src_ip, tun_ip, tun_netmask)
+                            {
                                 continue;
                             }
 
@@ -151,7 +234,7 @@ fn main() {
                                 table.upsert(src_ip, src, Instant::now())
                             };
                             if changed {
-                                println!("Mapped virtual IP {} -> {}", src_ip, src);
+                                println!("Mapped authenticated virtual IP {} -> {}", src_ip, src);
                             }
 
                             if let Err(e) = tun_writer.write_all(&payload) {
@@ -168,7 +251,7 @@ fn main() {
         }
     });
 
-    // Thread 2 (Main thread): Read from TUN, route to owning client UDP endpoint
+    // Thread 2 (Main thread): Read from TUN, route to owning client, encrypt & send over UDP
     let mut tun_buf = [0u8; 65535];
     loop {
         match tun_reader.read(&mut tun_buf) {
@@ -188,8 +271,8 @@ fn main() {
                     let msg = Message::IpPacket {
                         payload: packet.to_vec(),
                     };
-                    if let Ok(encoded) = encode_message(&msg) {
-                        let _ = socket_tx.send_to(&encoded, client_addr);
+                    if let Ok(frame) = seal_message(&cipher_tx, Direction::ServerToClient, &msg) {
+                        let _ = socket_tx.send_to(&frame, client_addr);
                     }
                 }
             }

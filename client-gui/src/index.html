@@ -11,13 +11,18 @@
     <div class="container">
       <div class="header">
         <h1>🔒 Xvpn</h1>
-        <p>Native Desktop Client</p>
+        <p>XChaCha20-Poly1305 Encrypted Client</p>
       </div>
 
       <div class="card">
         <div class="input-group">
           <label for="server-ip">Server IP or Domain</label>
           <input id="server-ip" type="text" placeholder="e.g. 203.0.113.10 or vpn.example.com" autocomplete="off" spellcheck="false" />
+        </div>
+
+        <div class="input-group">
+          <label for="psk-key">Encryption Key (64-char hex PSK)</label>
+          <input id="psk-key" type="password" placeholder="Paste key from /etc/xvpn/psk.key" autocomplete="off" spellcheck="false" />
         </div>
 
         <button id="toggle-btn" class="btn-connect">Connect</button>
@@ -28,7 +33,7 @@
         </div>
       </div>
 
-      <p class="security-note">Educational prototype · Traffic is currently unencrypted</p>
+      <p class="security-note">256-bit XChaCha20-Poly1305 + anti-replay enabled</p>
     </div>
   </body>
 </html>

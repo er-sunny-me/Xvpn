@@ -8,7 +8,7 @@ name = "Xvpn"
 path = "src/main.rs"
 
 [dependencies]
-clap = { version = "4.6.6", default-features = false, features = ["std", "derive", "help", "usage", "error-context"] }
+clap = { version = "4.6.6", default-features = false, features = ["std", "derive", "help", "usage", "error-context", "env"] }
 client-core = { path = "../client-core" }
 ctrlc = "3.4"
 serde = { version = "1.0.229", features = ["derive"] }

@@ -6,6 +6,7 @@ let isConnected = false;
 window.addEventListener("DOMContentLoaded", () => {
   const toggleBtn = document.getElementById("toggle-btn");
   const ipInput = document.getElementById("server-ip");
+  const pskInput = document.getElementById("psk-key");
   const statusText = document.getElementById("status-text");
   const logText = document.getElementById("log-text");
 
@@ -17,9 +18,10 @@ window.addEventListener("DOMContentLoaded", () => {
     statusText.className = "status-disconnected";
     logText.textContent = message;
     ipInput.disabled = false;
+    pskInput.disabled = false;
   };
 
-  const setConnectedUi = (message = "Tunnel active") => {
+  const setConnectedUi = (message = "Encrypted tunnel active") => {
     isConnected = true;
     toggleBtn.textContent = "Disconnect";
     toggleBtn.className = "btn-connect btn-disconnect";
@@ -27,9 +29,9 @@ window.addEventListener("DOMContentLoaded", () => {
     statusText.className = "status-connected";
     logText.textContent = message;
     ipInput.disabled = true;
+    pskInput.disabled = true;
   };
 
-  // Load saved server address from Rust backend
   invoke("get_saved_ip")
     .then((savedIp) => {
       if (savedIp) ipInput.value = savedIp;
@@ -38,16 +40,14 @@ window.addEventListener("DOMContentLoaded", () => {
       logText.textContent = "Could not load saved server: " + e;
     });
 
-  // Listen for backend status/log events
+  invoke("get_saved_psk")
+    .then((savedPsk) => {
+      if (savedPsk) pskInput.value = savedPsk;
+    })
+    .catch(() => {});
+
   listen("vpn-log", (event) => {
     logText.textContent = event.payload;
-  });
-
-  // Sync UI if backend detects tunnel stopped unexpectedly
-  listen("vpn-state", (event) => {
-    if (event.payload === "disconnected" && isConnected) {
-      setDisconnectedUi("Disconnected");
-    }
   });
 
   toggleBtn.addEventListener("click", async () => {
@@ -69,9 +69,15 @@ window.addEventListener("DOMContentLoaded", () => {
     }
 
     const ip = ipInput.value.trim();
+    const psk = pskInput.value.trim();
     if (!ip) {
       logText.textContent = "Please enter your VPN server IP or domain.";
       ipInput.focus();
+      return;
+    }
+    if (!psk) {
+      logText.textContent = "Please paste your 64-char hex encryption key.";
+      pskInput.focus();
       return;
     }
 
@@ -79,10 +85,11 @@ window.addEventListener("DOMContentLoaded", () => {
     statusText.textContent = "Connecting...";
     statusText.className = "status-connecting";
     ipInput.disabled = true;
+    pskInput.disabled = true;
 
     try {
-      await invoke("connect_vpn", { ip });
-      setConnectedUi("Tunnel active");
+      await invoke("connect_vpn", { ip, psk });
+      setConnectedUi("Encrypted tunnel active");
     } catch (e) {
       setDisconnectedUi("Error: " + e);
     } finally {

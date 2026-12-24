@@ -13,8 +13,9 @@
 
 **This project is for educational purposes only.** It was built to learn and understand how VPNs work — how TUN/Wintun virtual adapters, NAT, and routing work under the hood.
 
-> [!CAUTION]
-> **Xvpn currently does NOT encrypt or authenticate tunnel traffic.** Packets are serialized with `bincode` and sent over plain UDP. Do **not** rely on it for real privacy, untrusted networks, or production use.
+> [!TIP]
+> **Now encrypted with XChaCha20-Poly1305 (256-bit PSK)!** Every UDP packet uses a random 128-bit session ID + monotonic 64-bit counter (192-bit nonce), direction-bound Poly1305 authentication (blocks tampering & reflection), and a 64-packet sliding anti-replay window.
+> Still, treat Xvpn as an educational project (no automatic key exchange / forward secrecy like WireGuard's Noise IK yet).
 
 If you use this software for anything illegal or harmful, that is entirely your own responsibility. Use it only to learn and experiment on your own servers.
 
@@ -27,7 +28,7 @@ If you use this software for anything illegal or harmful, that is entirely your 
 
 ## 📁 What's in the Repository?
 
-- **`shared/`**: Shared wire protocol (`bincode` fixed-int serialization with bounded decoding) and IPv4 packet validation helpers.
+- **`shared/`**: Shared wire protocol (`bincode` fixed-int serialization with bounded decoding), **XChaCha20-Poly1305 AEAD encryption**, anti-replay window, and IPv4 packet validation helpers.
 - **`server/`**: Linux VPN server with per-virtual-IP routing table, session expiry, and IPv4 packet validation.
 - **`client-core/`**: Shared Windows client library (Wintun lifecycle, UAC elevation via `ShellExecuteW`, verified DLL extraction, routing/DNS management, clean stoppable tunnel loops).
 - **`client-cli/`**: Standalone Windows CLI client (`Xvpn.exe`) and UDP RTT benchmark tool.
@@ -61,13 +62,14 @@ curl -fsSL https://raw.githubusercontent.com/er-sunny-me/Xvpn/main/install.sh | 
 1. Download **`Xvpn.exe`** from [Releases](../../releases/latest) (or run `build.bat` to build locally).
 2. Double-click **`Xvpn.exe`**.
 3. Allow Administrator privileges when Windows shows the UAC prompt (required to create the virtual network adapter and update routes).
-4. **First Run:** Enter your server IP or domain when prompted. It is saved to `server.txt` next to `Xvpn.exe`.
+4. **First Run:** Enter your server IP or domain and your 64-char hex encryption key (from `sudo cat /etc/xvpn/psk.key` on your server). They are saved to `server.txt` and `psk.txt` next to `Xvpn.exe`.
 5. You are connected! Press `Ctrl+C` to disconnect and restore routes/DNS.
 
-You can also pass explicit arguments:
+You can also pass explicit arguments (or set `XVPN_PSK`):
 ```powershell
-.\Xvpn.exe connect --server <SERVER_IP> --port 51820
-.\Xvpn.exe benchmark udp --host <SERVER_IP> --port 51820 --packets 1000 --payload 64
+.\Xvpn.exe generate-key
+.\Xvpn.exe connect --server <SERVER_IP> --port 51820 --psk <64_HEX_KEY>
+.\Xvpn.exe benchmark udp --host <SERVER_IP> --port 51820 --psk <64_HEX_KEY> --packets 1000 --payload 64
 ```
 
 #### Option B: Desktop GUI (`client-gui`)
